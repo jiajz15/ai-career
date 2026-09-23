@@ -1,0 +1,40 @@
+{
+  "name": "@deepseek-ai/dsh-resume-render",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Owner-scoped career resume artifacts and job workspaces",
+  "main": "lib/index.js",
+  "types": "lib/types/index.d.ts",
+  "exports": {
+    ".": { "types": "./lib/types/index.d.ts", "default": "./lib/index.js" },
+    "./invariant": { "types": "./lib/types/invariant.d.ts", "default": "./lib/invariant.js" },
+    "./src/*": "./src/*",
+    "./package.json": "./package.json"
+  },
+  "files": ["lib/index.js", "lib/invariant.js", "lib/types/**/*.d.ts"],
+  "license": "MIT",
+  "dependencies": { "@pdf-lib/fontkit": "^1.1.1", "jszip": "^3.10.1", "pdf-lib": "^1.17.1", "zod": "^4.4.3" },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "workspace:^",
+    "@deepseek-ai/dsh-candidate-profile": "workspace:^",
+    "@deepseek-ai/dsh-invariants": "workspace:^",
+    "@deepseek-ai/dsh-job-catalog": "workspace:^",
+    "@deepseek-ai/dsh-job-matching": "workspace:^",
+    "@deepseek-ai/dsh-resume-optimizer": "workspace:^",
+    "@deepseek-ai/dsh-resume-parser": "workspace:^",
+    "@deepseek-ai/dsh-storage-domain": "workspace:^",
+    "@deepseek-ai/dsh-typert-protocol": "workspace:^"
+  },
+  "devDependencies": {
+    "@deepseek-ai/cordis": "workspace:^",
+    "@deepseek-ai/dsh-candidate-profile": "workspace:^",
+    "@deepseek-ai/dsh-invariants": "workspace:^",
+    "@deepseek-ai/dsh-job-catalog": "workspace:^",
+    "@deepseek-ai/dsh-job-matching": "workspace:^",
+    "@deepseek-ai/dsh-resume-optimizer": "workspace:^",
+    "@deepseek-ai/dsh-resume-parser": "workspace:^",
+    "@deepseek-ai/dsh-storage": "workspace:^",
+    "@deepseek-ai/dsh-storage-domain": "workspace:^",
+    "@deepseek-ai/dsh-typert-protocol": "workspace:^"
+  }
+}

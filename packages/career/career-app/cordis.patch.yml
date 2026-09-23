@@ -1,0 +1,67 @@
+- insert:
+    - id: career-core
+      name: '@deepseek-ai/dsh-career-core'
+      config:
+        provider: deepseek-official
+        model: deepseek-chat
+        timeoutMs: 15000
+    - id: tool-career
+      name: '@deepseek-ai/dsh-tool-career'
+    - id: candidate-profile
+      name: '@deepseek-ai/dsh-candidate-profile'
+    - id: resume-parser
+      name: '@deepseek-ai/dsh-resume-parser'
+    - id: resume-parser-pdf
+      name: '@deepseek-ai/dsh-resume-parser-pdf'
+    - id: resume-parser-docx
+      name: '@deepseek-ai/dsh-resume-parser-docx'
+    - id: resume-intake
+      name: '@deepseek-ai/dsh-resume-intake'
+      config:
+        provider: deepseek-official
+        model: deepseek-chat
+        maxInputBytes: 500000
+    - id: job-catalog
+      name: '@deepseek-ai/dsh-job-catalog'
+    - id: job-matching
+      name: '@deepseek-ai/dsh-job-matching'
+      config:
+        provider: deepseek-official
+        model: deepseek-chat
+    - id: job-source-manual
+      name: '@deepseek-ai/dsh-job-source-manual'
+      config:
+        provider: deepseek-official
+        model: deepseek-chat
+        maxInputBytes: 300000
+    - id: job-source-public-url
+      name: '@deepseek-ai/dsh-job-source-public-url'
+      config:
+        maxBytes: 2000000
+        timeoutMs: 12000
+        maxRedirects: 5
+    - id: jobfindsme-mcp
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        transport: stdio
+        serverName: jobfindsme
+        command: !!js process.env.JOBFINDSME_PYTHON ?? process.env.HOME + '/.jobfindsme/runtime/bin/python'
+        args: ['-m', 'jobfindsme.mcp']
+        env: {}
+        cwd: ''
+        toolCallTimeoutMs: 120000
+        failOnStartupError: false
+        reconnect:
+          enabled: true
+          initialDelayMs: 1000
+          maxDelayMs: 30000
+          maxAttempts: 10
+    - id: resume-optimizer
+      name: '@deepseek-ai/dsh-resume-optimizer'
+    - id: resume-render
+      name: '@deepseek-ai/dsh-resume-render'
+    - id: career-portal
+      name: '@deepseek-ai/dsh-career-portal'
+      config:
+        username: career
+        accessCode: !!js process.env.CAREER_ACCESS_CODE ?? 'career-local'
