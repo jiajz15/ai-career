@@ -11,6 +11,7 @@ AI Career Copilot 是一个在本机运行的 AI 求职工作台。你可以导�
 ## 界面预览
 
 ### 配置大模型
+接入你的API
 
 ![配置大模型界面](docs/career-preview/model-setup.png)
 
