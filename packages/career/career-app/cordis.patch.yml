@@ -41,6 +41,7 @@
         timeoutMs: 12000
         maxRedirects: 5
     - id: jobfindsme-mcp
+      disabled: true
       name: '@deepseek-ai/dsh-mcp-client'
       config:
         transport: stdio

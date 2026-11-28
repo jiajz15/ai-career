@@ -51,6 +51,34 @@ const create = (ctx: Context) => ctx.resumeOptimizer.createTask('owner-a', {
 const patch = { operation: { type: 'replace' as const, targetNodeId: nodeId, text: 'Built TypeScript services' }, candidateFactIds: [factId], jdRequirementRefs: ['TypeScript'], rationale: 'Align confirmed experience', idempotencyKey: 'patch-1' }
 
 describe('ResumeOptimizerService', () => {
+  it('previews only approved changes and reopens exported edits without altering old versions', async () => {
+    const { ctx } = await harness(); const task = await create(ctx)
+    const proposed = await ctx.resumeOptimizer.addPatch('owner-a', task.id, 1, patch)
+    expect(ctx.resumeOptimizer.previewTask('owner-a', task.id).nodes[0]?.text).toBe('Built services')
+    await expect(ctx.resumeOptimizer.applyTask('owner-a', task.id, 1)).rejects.toMatchObject({ code: 'INVALID_STATE' })
+    await ctx.resumeOptimizer.approvePatch('owner-a', proposed.id, 1)
+    expect(ctx.resumeOptimizer.previewTask('owner-a', task.id).nodes[0]?.text).toBe(patch.operation.text)
+    const exported = await ctx.resumeOptimizer.applyTask('owner-a', task.id, 1)
+    const applied = ctx.resumeOptimizer.listPatches('owner-a', task.id)[0]!
+    const reset = await ctx.resumeOptimizer.resetPatch('owner-a', applied.id, applied.revision)
+    expect(reset.status).toBe('pending')
+    expect(ctx.resumeOptimizer.previewTask('owner-a', task.id).nodes[0]?.text).toBe('Built services')
+    const edited = await ctx.resumeOptimizer.editPatch('owner-a', reset.id, reset.revision, { ...patch, operation: { ...patch.operation, text: 'Edited services' } })
+    expect(edited.status).toBe('pending')
+    await ctx.resumeOptimizer.rejectPatch('owner-a', edited.id, edited.revision)
+    const saved = await ctx.resumeOptimizer.saveDraft('owner-a', task.id, ctx.resumeOptimizer.listTasks('owner-a')[0]!.revision)
+    const next = await ctx.resumeOptimizer.applyTask('owner-a', task.id, saved.revision)
+    expect(next.document.nodes[0]?.text).toBe('Built services')
+    expect(ctx.resumeOptimizer.listVersions('owner-a').find(v => v.id === exported.id)?.document.nodes[0]?.text).toBe(patch.operation.text)
+  })
+  it('rejects approving conflicting modifications to one paragraph', async () => {
+    const { ctx } = await harness(); const task = await create(ctx)
+    const a = await ctx.resumeOptimizer.addPatch('owner-a', task.id, 1, patch)
+    const b = await ctx.resumeOptimizer.addPatch('owner-a', task.id, 1, { ...patch, idempotencyKey: 'second' })
+    await ctx.resumeOptimizer.approvePatch('owner-a', a.id, 1)
+    expect(() => ctx.resumeOptimizer.approvePatch('owner-a', b.id, 1)).toThrow(/同一段落/)
+  })
+
   it('supports idempotent approval, application and undo without mutating the base resume', async () => {
     const { ctx } = await harness(); const task = await create(ctx)
     expect((await create(ctx)).id).toBe(task.id)
@@ -84,6 +112,8 @@ describe('ResumeOptimizerService', () => {
     })
     expect(proposed.risk).toBe('high')
     await ctx.resumeOptimizer.rejectPatch('owner-a', proposed.id, 1)
-    await expect(ctx.resumeOptimizer.applyTask('owner-a', task.id, 1)).rejects.toMatchObject({ code: 'INVALID_STATE' })
+    const version = await ctx.resumeOptimizer.applyTask('owner-a', task.id, 1)
+    expect(version.appliedPatchIds).toEqual([])
+    expect(version.document.nodes).toEqual(base.document.nodes)
   })
 })

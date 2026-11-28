@@ -1,3 +1,4 @@
+import { candidateExperience, jobExperience } from './experience.ts'
 import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
@@ -26,9 +27,12 @@ const number = (value: number | undefined, name: string, max: number): number | 
   if (!Number.isFinite(value) || value < 0 || value > max) throw new Error(`${name} is invalid`)
   return value
 }
-export interface Config { provider?: string; model?: string }
+export interface Config { provider?: string; model?: string; severeExperienceGap?: number; severeScoreCap?: number; hardScoreCap?: number; missingScoreCap?: number; skillWeight?: number; preferenceWeight?: number; experienceWeight?: number }
 export const Config: z<Config> = z.object({
   provider: z.string().default('deepseek-official'), model: z.string().default('deepseek-chat'),
+  severeExperienceGap: z.number().min(1).default(3), severeScoreCap: z.number().min(0).max(100).default(19),
+  hardScoreCap: z.number().min(0).max(100).default(39), missingScoreCap: z.number().min(0).max(100).default(69),
+  skillWeight: z.number().min(0).default(40), preferenceWeight: z.number().min(0).default(40), experienceWeight: z.number().min(0).default(20),
 })
 const modelOutputSchema = zod.object({
   evidence: zod.array(zod.string().min(1).max(200)).max(100),
@@ -44,7 +48,7 @@ export class JobMatchingService extends TypertRemoteService {
   private preferences?: KvTable<string, JobPreference>
   private targets?: KvTable<string, ResumeCustomizationTarget>
   private reports?: KvTable<string, StoredAnalysis>
-  constructor(ctx: Context, _config: Config = {}) { super(ctx, 'jobMatching') }
+  constructor(ctx: Context, private readonly config: Config = {}) { super(ctx, 'jobMatching') }
   protected async [TypertRemoteService.init](): Promise<void> {
     const domain = await this.ctx.storageDomain.open(jobMatchingDomain)
     const analysisDomain = await this.ctx.storageDomain.open(jobMatchAnalysisDomain)
@@ -82,8 +86,9 @@ export class JobMatchingService extends TypertRemoteService {
     return this.ctx.jobCatalog.list(ownerId).filter(job => job.status !== 'ignored' && job.status !== 'expired')
       .map((job) => {
         const saved = this.reportTable().get(job.id)
+        const current = matchJob(job, preference, facts, profile?.version, this.config)
         return saved?.jobUpdatedAt === job.updatedAt && saved.preferenceUpdatedAt === preference.updatedAt
-          && saved.profileVersion === profile?.version ? copy(saved) : matchJob(job, preference, facts, profile?.version)
+          && saved.profileVersion === profile?.version ? { ...copy(saved), ...current, modelAnalyzed: true, baseResumeVersionId: saved.baseResumeVersionId, evidence: normalizedList([...current.evidence, ...saved.evidence]), gaps: normalizedList([...current.gaps, ...saved.gaps]) } : current
       })
       .sort((a, b) => b.score - a.score || a.jobId.localeCompare(b.jobId))
   }
@@ -96,7 +101,7 @@ export class JobMatchingService extends TypertRemoteService {
     const profile = this.ctx.candidateProfiles.get(ownerId)
     const facts = profile?.facts.filter(fact => fact.status === 'confirmed') ?? []
     const preference = this.getPreference(ownerId)
-    const rule = matchJob(job, preference, facts, profile?.version)
+    const rule = matchJob(job, preference, facts, profile?.version, this.config)
     const analyzed = await this.generateAnalysis(JSON.stringify({
       job: { title: job.title, company: job.company, city: job.city, salary: job.salary, rawText: job.rawText },
       baseResume: base.document.nodes.map(node => ({ title: node.title, text: node.text })),
@@ -110,7 +115,7 @@ export class JobMatchingService extends TypertRemoteService {
       evidence: normalizedList([...rule.evidence, ...analyzed.evidence]), gaps: normalizedList([...rule.gaps, ...analyzed.gaps]),
       missingInformation: normalizedList([...rule.missingInformation, ...analyzed.missingInformation]),
       uncertainties: normalizedList([...rule.uncertainties, ...analyzed.uncertainties]),
-      explanation: analyzed.explanation, calculatedAt: new Date().toISOString(), modelAnalyzed: true,
+      explanation: `${rule.explanation} 模型补充：${analyzed.explanation}`, calculatedAt: new Date().toISOString(), modelAnalyzed: true,
     })
     await this.reportTable().put(jobId, report)
     return copy(report)
@@ -207,7 +212,9 @@ export function matchJob(
   preference: JobPreference,
   facts: readonly CandidateFact[],
   profileVersion?: number,
+  policy: Config = {},
 ): MatchReport {
+  facts = facts.filter(fact => fact.status === 'confirmed')
   const corpus = [job.title, job.company, job.city ?? '', job.rawText, ...job.requirements, ...job.responsibilities].join(' ')
   const profileText = facts.map(fact => `${fact.label} ${fact.value}`).join(' ')
   const skillFacts = facts.filter(fact => fact.type === 'skill').map(fact => fact.value)
@@ -217,7 +224,7 @@ export function matchJob(
   const hardFailures: string[] = []
   const missingInformation: string[] = []
   const uncertainties: string[] = []
-  const detectedJobTypes = /实习|intern/i.test(corpus) ? ['实习']
+  const detectedJobTypes = /实习|\bintern(?:ship)?\b/i.test(job.title + ' ' + job.requirements.join(' ')) ? ['实习']
     : /校招|校园招聘|应届|graduate/i.test(corpus) ? ['校招']
       : /社招|社会招聘|经验|years?|年工作/i.test(corpus) ? ['社招'] : []
   if (preference.jobTypes.length > 0) {
@@ -226,8 +233,13 @@ export function matchJob(
       hardFailures.push(`岗位招聘类型 ${detectedJobTypes.join('、')} 不符合偏好`)
     }
   }
+  const excludedHits: string[] = []
   for (const condition of preference.excludedConditions) {
-    if (includes(corpus, condition)) hardFailures.push(`岗位包含不接受条件：${condition}`)
+    const mentions = corpus.split(/[。；;\n]/u).some(clause => {
+      const index = clause.indexOf(condition)
+      return index >= 0 && !/(?:无需|不需要|不用|不要求)\s*$/u.test(clause.slice(Math.max(0, index - 8), index))
+    })
+    if (mentions) { excludedHits.push(condition); hardFailures.push(`岗位包含不接受条件：${condition}`) }
   }
   if (preference.locations.length > 0) {
     if (job.city === undefined) missingInformation.push('岗位未注明工作地点')
@@ -240,30 +252,53 @@ export function matchJob(
     if (salary === undefined) missingInformation.push('岗位薪资无法用于硬性筛选')
     else if (salary < preference.minimumSalary) hardFailures.push('岗位最高薪资低于最低期望')
   }
-  const requiredYears = experienceYears(corpus)
-  const candidateYears = experienceYears(profileText)
+  const requiredExperience = jobExperience(job.requirements.join(' ') + '\n' + job.rawText)
+  const requiredYears = requiredExperience.required
+  const candidate = candidateExperience(facts)
+  const candidateYears = candidate.years
+  let severeExperienceMismatch = false
+  let slightExperienceMismatch = false
   if (requiredYears !== undefined) {
-    if (candidateYears === undefined) missingInformation.push('档案中缺少可核验的工作年限')
-    else if (candidateYears < requiredYears) hardFailures.push(`经验年限低于岗位要求的 ${requiredYears} 年`)
+    if (candidateYears === undefined) missingInformation.push('档案中缺少可核验的正式工作年限')
+    else if (candidateYears < requiredYears) {
+      severeExperienceMismatch = requiredYears - candidateYears >= (policy.severeExperienceGap ?? 3)
+      slightExperienceMismatch = !severeExperienceMismatch
+      if (severeExperienceMismatch) hardFailures.push(`经验年限低于岗位要求的 ${requiredYears} 年`)
+      else uncertainties.push(`正式经验略低于岗位要求的 ${requiredYears} 年，建议确认是否接受相近经历`)
+      uncertainties.push(`正式工作年限约 ${Math.round(candidateYears * 10) / 10} 年；实习与项目不计入正式工作年限`)
+    }
+  } else if (!/经验不限|不限经验|无需经验|应届|校招|no experience required/i.test(corpus)) {
+    missingInformation.push('岗位未明确最低工作年限')
+  }
+  if (requiredExperience.preferred !== undefined) uncertainties.push(`岗位 ${requiredExperience.preferred} 年经验为优先项，不作硬性淘汰`)
+  if (candidate.graduate && requiredYears !== undefined && requiredYears > 0) {
+    hardFailures.push(`应届身份与岗位要求的 ${requiredYears} 年正式经验不匹配`)
   }
   if (preference.minimumExperienceYears !== undefined && requiredYears !== undefined
     && requiredYears < preference.minimumExperienceYears) uncertainties.push('岗位经验要求低于偏好设置')
-  for (const level of preference.educationLevels) {
-    if (!includes(profileText, level)) hardFailures.push(`档案中未确认 ${level} 学历`)
-  }
-  const skillScore = required.length === 0 ? 35 : Math.round(55 * matched.length / required.length)
+  const educationRank = (value: string): number => /博士|phd/i.test(value) ? 5 : /硕士|master/i.test(value) ? 4 : /本科|bachelor/i.test(value) ? 3 : /大专|专科/i.test(value) ? 2 : /高中|中专/i.test(value) ? 1 : 0
+  const candidateEducation = Math.max(0, ...facts.filter(fact => fact.type === 'education').map(fact => educationRank(`${fact.label} ${fact.value}`)))
+  const jobEducation = educationRank(job.requirements.join('，').split(/[，,。；;\n]/u).filter(clause => !/优先|preferred/i.test(clause)).join(' '))
+  if (jobEducation > 0 && candidateEducation > 0 && candidateEducation < jobEducation) hardFailures.push('已确认学历低于岗位最低要求')
+  else if (jobEducation > 0 && candidateEducation === 0) missingInformation.push('档案中缺少可核验的学历信息')
+  if (required.length === 0) missingInformation.push('岗位未提供明确的必备技能列表')
+  const skillWeight = policy.skillWeight ?? 40, preferenceWeight = policy.preferenceWeight ?? 40, experienceWeight = policy.experienceWeight ?? 20
+  const skillScore = required.length === 0 ? skillWeight / 2 : skillWeight * matched.length / required.length
   const preferenceMatches = preference.desiredSkills.filter(skill => includes(corpus, skill))
-  const preferenceScore = preference.desiredSkills.length === 0 ? 15
-    : Math.round(25 * preferenceMatches.length / preference.desiredSkills.length)
+  const checks: number[] = []
+  if (preference.desiredSkills.length) checks.push(preferenceMatches.length / preference.desiredSkills.length)
+  if (preference.locations.length) checks.push(job.city === undefined ? 0.5 : preference.locations.some(location => includes(job.city ?? '', location)) || /remote|远程/i.test(job.city) ? 1 : 0)
+  if (preference.minimumSalary !== undefined) checks.push(salary === undefined ? 0.5 : salary >= preference.minimumSalary ? 1 : 0)
+  if (preference.jobTypes.length) checks.push(detectedJobTypes.length === 0 ? 0.5 : preference.jobTypes.some(type => detectedJobTypes.includes(type)) ? 1 : 0)
+  if (preference.excludedConditions.length) checks.push(excludedHits.length ? 0 : 1)
+  const preferenceScore = preferenceWeight * (checks.length ? checks.reduce((a, b) => a + b, 0) / checks.length : 0.5)
   const evidence = matched.map(skill => `已确认档案覆盖必备技能：${skill}`)
-    .concat(preferenceMatches.map(skill => `岗位符合技能偏好：${skill}`))
-  if (candidateYears !== undefined && requiredYears !== undefined && candidateYears >= requiredYears) {
-    evidence.push(`已确认经历年限满足 ${requiredYears} 年要求`)
-  }
-  const experienceScore = requiredYears === undefined
-    ? 10 : candidateYears !== undefined && candidateYears >= requiredYears ? 20 : 0
-  const rawScore = skillScore + preferenceScore + experienceScore
-  const score = hardFailures.length > 0 ? Math.min(39, skillScore + preferenceScore) : Math.min(100, rawScore)
+    .concat(preferenceMatches.map(skill => `岗位符合目标职位/技能偏好：${skill}`))
+  if (candidateYears !== undefined && requiredYears !== undefined && candidateYears >= requiredYears) evidence.push(`已确认经历年限满足 ${requiredYears} 年要求`)
+  const experienceScore = requiredYears === undefined ? experienceWeight / 2 : candidateYears === undefined ? experienceWeight / 2 : candidateYears >= requiredYears ? experienceWeight : 0
+  const totalWeight = skillWeight + preferenceWeight + experienceWeight
+  const rawScore = totalWeight === 0 ? 0 : Math.round(100 * (skillScore + preferenceScore + experienceScore) / totalWeight)
+  const score = Math.min(rawScore, severeExperienceMismatch ? (policy.severeScoreCap ?? 19) : hardFailures.length ? (policy.hardScoreCap ?? 39) : (missingInformation.length || slightExperienceMismatch) ? (policy.missingScoreCap ?? 69) : 100)
   const recommendation = hardFailures.length > 0 || score < 45
     ? 'not-recommended' : score >= 70 ? 'recommended' : 'worth-trying'
   const gaps = missingSkills.map(skill => `缺少必备技能证据：${skill}`)
@@ -272,7 +307,7 @@ export function matchJob(
   const label = recommendation === 'recommended' ? '推荐' : recommendation === 'worth-trying' ? '可尝试' : '不推荐'
   return {
     jobId: job.id, score, recommendation, hardFailures, evidence, gaps, missingInformation, uncertainties,
-    explanation: `${label}：规则得分 ${score}，命中 ${evidence.length} 项证据，存在 ${gaps.length} 项能力缺口。`,
+    explanation: `${label}：${score} 分。${hardFailures[0] ?? missingInformation[0] ?? evidence[0] ?? '需要补充岗位与档案信息'}。`,
     ...(profileVersion === undefined ? {} : { profileVersion }),
     preferenceUpdatedAt: preference.updatedAt, calculatedAt: new Date().toISOString(),
   }
@@ -309,10 +344,6 @@ function outputError(error: unknown): string {
   if (error instanceof zod.ZodError) return error.issues.slice(0, 5)
     .map(issue => `${issue.path.join('.') || '<root>'}: ${issue.message}`).join('; ')
   return 'output did not match the required schema'
-}
-function experienceYears(value: string): number | undefined {
-  const matches = [...value.matchAll(/(\d+(?:\.\d+)?)\s*(?:\+\s*)?(?:年|years?)/gi)].map(match => Number(match[1]))
-  return matches.length === 0 ? undefined : Math.max(...matches)
 }
 function salaryMaximum(value: string | undefined): number | undefined {
   if (value === undefined) return undefined

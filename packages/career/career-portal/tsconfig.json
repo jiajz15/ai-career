@@ -1,24 +1,72 @@
 {
   "extends": "../../../tsconfig.base.json",
-  "compilerOptions": { "rootDir": "src", "outDir": "lib/types" },
-  "include": ["src"],
+  "compilerOptions": {
+    "rootDir": "src",
+    "outDir": "lib/types"
+  },
+  "include": [
+    "src"
+  ],
   "references": [
-    { "path": "../../../vendor/cordis" },
-    { "path": "../../../vendor/schemastery" },
-    { "path": "../career-core" },
-    { "path": "../candidate-profile" },
-    { "path": "../../credentials/credentials" },
-    { "path": "../../llm/llm" },
-    { "path": "../resume-parser" },
-    { "path": "../resume-intake" },
-    { "path": "../resume-optimizer" },
-    { "path": "../job-catalog" },
-    { "path": "../job-matching" },
-    { "path": "../job-source-manual" },
-    { "path": "../job-source-public-url" },
-    { "path": "../../core/tools" },
-    { "path": "../../host/webserver" },
-    { "path": "../../runtime-diagnostics/invariants" },
-    { "path": "../../settings/settings" }
+    {
+      "path": "../../../vendor/cordis"
+    },
+    {
+      "path": "../../../vendor/schemastery"
+    },
+    {
+      "path": "../career-core"
+    },
+    {
+      "path": "../candidate-profile"
+    },
+    {
+      "path": "../../credentials/credentials"
+    },
+    {
+      "path": "../../llm/llm"
+    },
+    {
+      "path": "../resume-parser"
+    },
+    {
+      "path": "../resume-intake"
+    },
+    {
+      "path": "../resume-optimizer"
+    },
+    {
+      "path": "../job-catalog"
+    },
+    {
+      "path": "../job-matching"
+    },
+    {
+      "path": "../job-source-manual"
+    },
+    {
+      "path": "../job-source-public-url"
+    },
+    {
+      "path": "../../core/tools"
+    },
+    {
+      "path": "../../host/webserver"
+    },
+    {
+      "path": "../../runtime-diagnostics/invariants"
+    },
+    {
+      "path": "../../settings/settings"
+    },
+    {
+      "path": "../resume-render"
+    },
+    {
+      "path": "../../mcp/mcp-client"
+    },
+    {
+      "path": "../../util/home-paths"
+    }
   ]
 }

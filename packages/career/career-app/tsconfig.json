@@ -1,1 +1,66 @@
-{"extends":"../../../tsconfig.base.json","compilerOptions":{"rootDir":"src","outDir":"lib/types"},"include":["src"],"references":[{"path":"../../../vendor/cordis"},{"path":"../../runtime-diagnostics/invariants"}]}
+{
+  "extends": "../../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "src",
+    "outDir": "lib/types"
+  },
+  "include": [
+    "src"
+  ],
+  "references": [
+    {
+      "path": "../../../vendor/cordis"
+    },
+    {
+      "path": "../../runtime-diagnostics/invariants"
+    },
+    {
+      "path": "../candidate-profile"
+    },
+    {
+      "path": "../career-portal"
+    },
+    {
+      "path": "../career-core"
+    },
+    {
+      "path": "../job-catalog"
+    },
+    {
+      "path": "../job-matching"
+    },
+    {
+      "path": "../job-source-manual"
+    },
+    {
+      "path": "../job-source-public-url"
+    },
+    {
+      "path": "../../mcp/mcp-client"
+    },
+    {
+      "path": "../resume-intake"
+    },
+    {
+      "path": "../resume-optimizer"
+    },
+    {
+      "path": "../resume-render"
+    },
+    {
+      "path": "../resume-parser"
+    },
+    {
+      "path": "../resume-parser-docx"
+    },
+    {
+      "path": "../resume-parser-pdf"
+    },
+    {
+      "path": "../tool-career"
+    },
+    {
+      "path": "../../bundle/web-app"
+    }
+  ]
+}

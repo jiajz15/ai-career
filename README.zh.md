@@ -6,6 +6,18 @@ DeepSeek Harness（`dsh`）是由 [DeepSeek AI](https://deepseek.com) 开发的�
 
 它采用**一切皆插件**的架构，并由 [Cordis](https://github.com/cordiverse/cordis) 驱动，其设计参见论文 [_A Programming Paradigm for Spatiotemporal Composability_](https://github.com/cordiverse/paper)。
 
+## Career Copilot 本地开发
+
+此分支包含职业档案与求职推荐应用。安装依赖并构建后启动：
+
+```sh
+pnpm install
+pnpm run build
+pnpm run dev:career
+```
+
+打开 <http://127.0.0.1:3080/career>，使用 `career` / `career-local` 登录。配置模型、确认档案事实并保存岗位偏好后，点击「开启推荐」。首次开启会自动安装并连接固定版本的 JobFindsMe MCP，无需手动配置 MCP 或预装 Python，首次安装需要联网。ZIP 构建、数据目录和招聘来源登录要求见 [Career 开发指南](packages/career/README.md)。
+
 ## 开发者预览
 
 DeepSeek Harness 目前处于 _开发者预览_ 阶段，正在快速迭代。**未来将出现破坏兼容性的变更。**

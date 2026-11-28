@@ -28,6 +28,21 @@
     // not declaration path aliases, keep each package/vendor source compiled
     // under its own tsconfig boundary.
     "paths": {
+      "@deepseek-ai/dsh-candidate-profile": ["./packages/career/candidate-profile/src/index.ts"],
+      "@deepseek-ai/dsh-career-app": ["./packages/career/career-app/src/index.ts"],
+      "@deepseek-ai/dsh-career-core": ["./packages/career/career-core/src/index.ts"],
+      "@deepseek-ai/dsh-career-portal": ["./packages/career/career-portal/src/index.ts"],
+      "@deepseek-ai/dsh-job-catalog": ["./packages/career/job-catalog/src/index.ts"],
+      "@deepseek-ai/dsh-job-matching": ["./packages/career/job-matching/src/index.ts"],
+      "@deepseek-ai/dsh-job-source-manual": ["./packages/career/job-source-manual/src/index.ts"],
+      "@deepseek-ai/dsh-job-source-public-url": ["./packages/career/job-source-public-url/src/index.ts"],
+      "@deepseek-ai/dsh-resume-intake": ["./packages/career/resume-intake/src/index.ts"],
+      "@deepseek-ai/dsh-resume-optimizer": ["./packages/career/resume-optimizer/src/index.ts"],
+      "@deepseek-ai/dsh-resume-parser": ["./packages/career/resume-parser/src/index.ts"],
+      "@deepseek-ai/dsh-resume-parser-docx": ["./packages/career/resume-parser-docx/src/index.ts"],
+      "@deepseek-ai/dsh-resume-parser-pdf": ["./packages/career/resume-parser-pdf/src/index.ts"],
+      "@deepseek-ai/dsh-resume-render": ["./packages/career/resume-render/src/index.ts"],
+      "@deepseek-ai/dsh-tool-career": ["./packages/career/tool-career/src/index.ts"],
       "@deepseek-ai/cordis": ["./vendor/cordis/src"],
       "@deepseek-ai/cosmokit": ["./vendor/cosmokit/src"],
       "@deepseek-ai/schemastery": ["./vendor/schemastery/src"],

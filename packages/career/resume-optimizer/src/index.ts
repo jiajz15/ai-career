@@ -86,12 +86,48 @@ export class ResumeOptimizerService extends TypertRemoteService {
   rejectPatch(ownerId: string, patchId: string, expectedRevision: number): Promise<ResumePatch> {
     return this.transition(ownerId, patchId, expectedRevision, 'pending', 'rejected')
   }
+  @Remote('resetPatch')
+  async resetPatch(ownerId: string, patchId: string, expectedRevision: number): Promise<ResumePatch> {
+    const patch = this.requirePatch(ownerId, patchId)
+    if (patch.revision !== expectedRevision) throw new ResumeOptimizerError('patch version conflict', 'VERSION_CONFLICT')
+    if (patch.status === 'pending') return patch
+    const task = this.requireTask(ownerId, patch.taskId)
+    const now = new Date().toISOString()
+    // Exported versions stay immutable; reopening edits creates a new version on next export.
+    if (task.status !== 'draft') {
+      for (const other of this.listPatches(ownerId, task.id).filter(item => item.status === 'applied' && item.id !== patch.id)) {
+        await this.patchTable().put(other.id, { ...other, status: 'approved', revision: other.revision + 1, updatedAt: now })
+      }
+      await this.taskTable().put(task.id, { ...task, status: 'draft', revision: task.revision + 1, updatedAt: now })
+    }
+    const next: ResumePatch = { ...patch, status: 'pending', revision: patch.revision + 1, updatedAt: now }
+    await this.patchTable().put(next.id, next)
+    return copy(next)
+  }
+  @Remote('saveDraft')
+  async saveDraft(ownerId: string, taskId: string, expectedRevision: number): Promise<OptimizationTask> {
+    const task = this.requireTask(ownerId, taskId)
+    if (task.revision !== expectedRevision) throw new ResumeOptimizerError('task version conflict', 'VERSION_CONFLICT')
+    const next = { ...task, revision: task.revision + 1, updatedAt: new Date().toISOString() }
+    await this.taskTable().put(next.id, next)
+    return copy(next)
+  }
+  @Remote('previewTask')
+  previewTask(ownerId: string, taskId: string): ResumeDocument {
+    const task = this.requireTask(ownerId, taskId)
+    const base = this.ctx.resumeParser.listVersions(ownerId).find(item => item.id === task.baseResumeVersionId)
+    if (!base) throw new ResumeOptimizerError('base resume version not found', 'NOT_FOUND')
+    let document = copy(base.document)
+    for (const patch of this.listPatches(ownerId, taskId).filter(item => item.status === 'approved' || item.status === 'applied')) document = applyPatch(document, patch)
+    return document
+  }
   @Remote('editPatch')
   async editPatch(ownerId: string, patchId: string, expectedRevision: number, input: ResumePatchInput): Promise<ResumePatch> {
     const current = this.requirePatch(ownerId, patchId)
     if (current.revision !== expectedRevision) throw new ResumeOptimizerError('patch version conflict', 'VERSION_CONFLICT')
     if (current.status !== 'pending') throw new ResumeOptimizerError('only pending patches can be edited', 'INVALID_STATE')
     const task = this.requireTask(ownerId, current.taskId)
+    this.expectTask(task, task.revision, 'draft')
     const validated = this.validatePatch(task, input)
     const next = resumePatchSchema.parse({
       ...current, ...validated, idempotencyKey: current.idempotencyKey,
@@ -108,8 +144,10 @@ export class ResumeOptimizerService extends TypertRemoteService {
       if (existing !== undefined) return existing
     }
     this.expectTask(task, expectedRevision, 'draft')
-    const approved = this.listPatches(ownerId, taskId).filter(patch => patch.status === 'approved')
-    if (approved.length === 0) throw new ResumeOptimizerError('task has no approved patches', 'INVALID_STATE')
+    const patches = this.listPatches(ownerId, taskId)
+    if (patches.some(patch => patch.status === 'pending')) throw new ResumeOptimizerError('请先处理全部待审批建议，再生成文件', 'INVALID_STATE')
+    const approved = patches.filter(patch => patch.status === 'approved')
+    if (patches.length === 0) throw new ResumeOptimizerError('task has no suggestions to review', 'INVALID_STATE')
     const base = this.ctx.resumeParser.listVersions(ownerId).find(item => item.id === task.baseResumeVersionId)
     if (base === undefined) throw new ResumeOptimizerError('base resume version not found', 'NOT_FOUND')
     let document = copy(base.document)
@@ -179,6 +217,12 @@ export class ResumeOptimizerService extends TypertRemoteService {
     const current = this.requirePatch(ownerId, patchId)
     if (current.revision !== expected) throw new ResumeOptimizerError('patch version conflict', 'VERSION_CONFLICT')
     if (current.status !== from) throw new ResumeOptimizerError('invalid patch transition', 'INVALID_STATE')
+    const task = this.requireTask(ownerId, current.taskId)
+    this.expectTask(task, task.revision, 'draft')
+    if (to === 'approved' && current.operation.type !== 'insert') {
+      const target = current.operation.targetNodeId
+      if (this.listPatches(ownerId, task.id).some(item => item.id !== current.id && item.status === 'approved' && item.operation.type !== 'insert' && item.operation.targetNodeId === target)) throw new ResumeOptimizerError('同一段落已有批准的修改，请先撤销该修改', 'INVALID_STATE')
+    }
     const next: ResumePatch = { ...current, status: to, revision: current.revision + 1, updatedAt: new Date().toISOString() }
     return this.patchTable().put(next.id, next).then(() => copy(next))
   }
@@ -217,7 +261,7 @@ function applyPatch(document: ResumeDocument, patch: ResumePatch): ResumeDocumen
   const nodes = copy(document.nodes)
   const operation = patch.operation
   if (operation.type === 'insert') {
-    const node: ResumeDocumentNode = { id: randomUUID(), kind: 'entry', ...(operation.title === undefined ? {} : { title: operation.title }), text: operation.text, sourceBlocks: [], candidateFactIds: copy(patch.candidateFactIds) }
+    const node: ResumeDocumentNode = { id: patch.id, kind: 'entry', ...(operation.title === undefined ? {} : { title: operation.title }), text: operation.text, sourceBlocks: [], candidateFactIds: copy(patch.candidateFactIds) }
     nodes.splice(operation.index, 0, node)
   } else {
     const index = nodes.findIndex(node => node.id === operation.targetNodeId)

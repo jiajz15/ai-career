@@ -1,5 +1,13 @@
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile, rm } from 'node:fs/promises'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { setTimeout as delay } from 'node:timers/promises'
+import { generateOptimization } from './optimizer-generation.ts'
+import { bossBrowser } from './boss-browser.ts'
+import * as mcpClient from '@deepseek-ai/dsh-mcp-client'
+import { resolveDshHome } from '@deepseek-ai/dsh-home-paths'
+import { ensureJobfindsmeRuntime } from './jobfindsme-runtime.ts'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
@@ -26,10 +34,11 @@ export const inject = [
   'webServer', 'credentials', 'settings', 'llm', 'career', 'candidateProfiles', 'resumeParser', 'resumeIntake',
   'jobCatalog', 'jobMatching', 'jobSourceManual', 'jobSourcePublicUrl', 'resumeOptimizer', 'resumeRender', 'tools',
 ]
-export interface Config { username?: string; accessCode: string }
+export interface Config { username?: string; accessCode: string; recommendationIntervalMs?: number }
 export const Config: z<Config> = z.object({
   username: z.string().default('career'),
   accessCode: z.string().required(),
+  recommendationIntervalMs: z.number().min(1000).default(900_000),
 })
 const MAX_BODY = 14 * 1024 * 1024
 
@@ -38,7 +47,98 @@ export function apply(ctx: Context, config: Config): void {
   if (config.accessCode.length < 8) throw new Error('career portal accessCode must contain at least 8 characters')
   const sessionToken = signedSession(username, config.accessCode)
   const page = readFile(new URL('../assets/index.html', import.meta.url), 'utf8')
-  let lastDiscovery: JobDiscoveryStatus = { status: 'idle' }
+  let lastDiscovery: JobDiscoveryStatus = { status: 'idle', enabled: false }
+  let controller: AbortController | undefined
+  let activeRun: Promise<void> | undefined
+  let disconnect: (() => Promise<void>) | undefined
+  let bossConnection = { status: 'idle', message: '连接BOSS后可扩展岗位来源' }
+  const bossController = new AbortController()
+  const optimizationRuns = new Map<string, Promise<void>>()
+  const optimizationController = new AbortController()
+  ctx.effect(() => async () => { optimizationController.abort(); await Promise.allSettled(optimizationRuns.values()) }, 'career optimization generation shutdown')
+  let bossTask: Promise<void> | undefined
+  function connectBoss(ownerId: string): void {
+    if (bossTask) return
+    bossConnection = { status: 'connecting', message: '正在准备BOSS浏览器连接…' }
+    bossTask = (async () => {
+      try {
+        const signal = bossController.signal
+        const home = resolveDshHome()
+        const python = await ensureJobfindsmeRuntime(home, signal, message => { bossConnection = { status: 'connecting', message } })
+        const opened = await bossBrowser(python, home, 'connect', signal)
+        if (!opened.ok) throw new Error(opened.message)
+        bossConnection = { status: 'awaiting-login', message: opened.message }
+        for (let attempt = 0; attempt < 24; attempt++) {
+          await delay(5000, undefined, { signal })
+          const checked = await bossBrowser(python, home, 'check', signal)
+          if (checked.ok) {
+            bossConnection = { status: 'ready', message: 'BOSS连接成功，已开始搜索。搜索期间请保持专用浏览器打开。' }
+            startRecommendations(ownerId)
+            return
+          }
+          bossConnection = { status: 'awaiting-login', message: '等待BOSS登录或验证完成，正在自动检测…' }
+        }
+        bossConnection = { status: 'failed', message: '尚未确认BOSS可检索。请完成浏览器登录或验证，再点击连接BOSS重试。' }
+      } catch (error) {
+        if (!bossController.signal.aborted) bossConnection = { status: 'failed', message: error instanceof Error ? error.message : String(error) }
+      } finally { bossTask = undefined }
+    })()
+  }
+  ctx.effect(() => async () => { bossController.abort(); await bossTask }, 'career BOSS connection shutdown')
+
+  async function stopRecommendations(): Promise<void> {
+    controller?.abort(new Error('用户已停止推荐'))
+    lastDiscovery = { ...lastDiscovery, enabled: false, status: 'stopped', message: '推荐已关闭' }
+    await disconnect?.()
+    disconnect = undefined
+    await activeRun
+    controller = undefined
+    activeRun = undefined
+  }
+  function startRecommendations(ownerId: string): void {
+    if (activeRun !== undefined) return
+    if (!ctx.jobMatching.getPreference(ownerId).desiredSkills[0]?.trim()) throw new Error('请先在岗位偏好中填写目标职位')
+    if (ctx.candidateProfiles.confirmedFacts(ownerId).length === 0) throw new Error('请先确认档案事实后开启推荐')
+    const current = new AbortController()
+    controller = current
+    lastDiscovery = { status: 'installing', enabled: true, progress: 0, stageStartedAt: new Date().toISOString(), message: '正在检查推荐服务…' }
+    activeRun = (async () => {
+      try {
+        const home = resolveDshHome()
+        const python = await ensureJobfindsmeRuntime(home, current.signal, message => {
+          if (!current.signal.aborted) lastDiscovery = { ...lastDiscovery, status: 'installing', enabled: true, progress: 2, stageStartedAt: new Date().toISOString(), message }
+        })
+        current.signal.throwIfAborted()
+        lastDiscovery = { status: 'connecting', enabled: true, progress: 5, stageStartedAt: new Date().toISOString(), message: '正在连接 JobFindsMe MCP…' }
+        if (ctx.tools.get('mcp__jobfindsme__search_jobs') === undefined) {
+          const fiber = ctx.plugin(mcpClient, {
+            transport: 'stdio', serverName: 'jobfindsme', command: python,
+            args: [fileURLToPath(new URL('../runtime/mcp-entry.py', import.meta.url))], env: { JOBFINDSME_DB_PATH: join(home, 'jobfindsme/jobs.sqlite3') },
+            cwd: home, toolCallTimeoutMs: 180_000, failOnStartupError: true, reconnect: { enabled: false },
+          })
+          disconnect = async () => { await fiber.dispose() }
+          await fiber
+        }
+        current.signal.throwIfAborted()
+        {
+          lastDiscovery = { ...lastDiscovery, status: 'searching', enabled: true, progress: 10, stageStartedAt: new Date().toISOString(), message: '正在准备档案和岗位偏好…' }
+          const result = await discoverJobs(ctx, ownerId, ctx.jobMatching.getPreference(ownerId), current.signal, (progress, message) => {
+            if (!current.signal.aborted) lastDiscovery = { ...lastDiscovery, progress, message, stageStartedAt: new Date().toISOString() }
+          })
+          current.signal.throwIfAborted()
+          if (result.status === 'failed') throw new Error(result.error ?? '岗位搜索失败')
+          lastDiscovery = { ...result, status: 'succeeded', enabled: false, progress: 100, stageStartedAt: new Date().toISOString(), message: '本轮搜索完成' }
+        }
+      } catch (error) {
+        if (!current.signal.aborted) lastDiscovery = { status: 'failed', enabled: false, error: error instanceof Error ? error.message : String(error) }
+      } finally {
+        await disconnect?.()
+        disconnect = undefined
+        if (!current.signal.aborted) { activeRun = undefined; controller = undefined }
+      }
+    })()
+  }
+  ctx.effect(() => stopRecommendations, 'career recommendations shutdown')
   ctx.effect(() => ctx.webServer.register({
     kind: 'prefix',
     path: '/career',
@@ -79,6 +179,7 @@ export function apply(ctx: Context, config: Config): void {
           json(res, 200, {
             modelConfig: {
               ...selection,
+              baseURL: providerSettings(ctx, selectedDirectory)?.['baseURL'],
               credentialConfigured: credential.configured, credentialSource: credential.source,
               credentialWritable: credential.writable,
             },
@@ -95,11 +196,17 @@ export function apply(ctx: Context, config: Config): void {
             jobPreference: ctx.jobMatching.getPreference(ownerId),
             matchReports: ctx.jobMatching.matchAll(ownerId),
             jobDiscovery: lastDiscovery,
+            bossConnection,
             customizationTargets: ctx.jobMatching.listCustomizationTargets(ownerId),
             optimizationTasks: ctx.resumeOptimizer.listTasks(ownerId),
             optimizationPatches: ctx.resumeOptimizer.listTasks(ownerId)
               .flatMap(task => ctx.resumeOptimizer.listPatches(ownerId, task.id)),
             optimizedResumeVersions: ctx.resumeOptimizer.listVersions(ownerId),
+            optimizationPreviews: ctx.resumeOptimizer.listTasks(ownerId).map(task => {
+              try { return { taskId: task.id, document: ctx.resumeOptimizer.previewTask(ownerId, task.id) } }
+              catch (error) { return { taskId: task.id, error: error instanceof Error ? error.message : '预览失败' } }
+            }),
+            optimizationProfiles: ctx.resumeOptimizer.listTasks(ownerId).map(task => ({ taskId: task.id, facts: ctx.candidateProfiles.versions(ownerId).find(profile => profile.version === task.candidateProfileVersion)?.facts.filter(fact => fact.status === 'confirmed') ?? [] })),
             jobWorkspaces: ctx.resumeRender.listWorkspaces(ownerId),
             generatedArtifacts: ctx.resumeRender.listArtifacts(ownerId),
           }); return
@@ -129,10 +236,12 @@ export function apply(ctx: Context, config: Config): void {
           const baseURL = optionalString(body, 'baseURL')
           const apiKey = typeof body['apiKey'] === 'string' ? body['apiKey'].trim() : ''
           const directory = ctx.llm.listConfigurableProviders().find(entry => entry.provider === provider)
-          if (directory === undefined) { json(res, 400, { error: '该 Provider 未在 Harness 中注册' }); return }
           const credential = credentialForProvider(ctx, provider, directory)
+          if (directory?.settingsNs !== 'llm-deepseek' && baseURL === undefined) {
+            json(res, 400, { error: '请填写 OpenAI 兼容接口的 Base URL' }); return
+          }
           if (apiKey) await ctx.credentials.set(credential, apiKey)
-          if (directory.settingsNs === 'llm-deepseek') {
+          if (directory?.settingsNs === 'llm-deepseek') {
             await ctx.settings.mutate(settingsNamespace(directory.settingsNs), [
               { op: 'set', path: ['apiKeyEnv'], value: credential },
               baseURL === undefined
@@ -140,13 +249,12 @@ export function apply(ctx: Context, config: Config): void {
                 : { op: 'set', path: ['baseURL'], value: baseURL },
             ])
           } else {
-            await ctx.settings.mutate(settingsNamespace(directory.settingsNs), [
-              { op: 'set', path: [...directory.settingsPath, 'apiKeyEnv'], value: credential },
-              { op: 'set', path: [...directory.settingsPath, 'displayName'], value: directory.displayName },
-              ...(baseURL === undefined ? [] : [{
-                op: 'set' as const, path: [...directory.settingsPath, 'baseURL'], value: baseURL,
-              }]),
-            ])
+            await ctx.settings.mutate(settingsNamespace('llm-pi-ai'), [{
+              op: 'set', path: ['providers', provider], value: {
+                displayName: provider, api: 'openai-completions', baseURL,
+                apiKeyEnv: credential, models: [{ id: model, name: model }],
+              },
+            }])
           }
           await ctx.career.selectModel({ provider, model })
           const result = await ctx.career.testConnection()
@@ -246,17 +354,29 @@ export function apply(ctx: Context, config: Config): void {
         }
         if (req.method === 'POST' && url.pathname === '/career/api/jobs/preference') {
           const body = await jsonBody(req)
+          const currentPreference = ctx.jobMatching.getPreference(ownerId)
+          const restartRecommendations = lastDiscovery.enabled === true
           const preference = await ctx.jobMatching.savePreference(ownerId, {
             locations: strings(body, 'locations'), educationLevels: strings(body, 'educationLevels'),
             desiredSkills: strings(body, 'desiredSkills'),
-            jobTypes: strings(body, 'jobTypes'), excludedConditions: strings(body, 'excludedConditions'),
+            jobTypes: body['jobTypes'] === undefined ? currentPreference.jobTypes : strings(body, 'jobTypes'),
+            excludedConditions: body['excludedConditions'] === undefined ? currentPreference.excludedConditions : strings(body, 'excludedConditions'),
             ...optionalNumber(body, 'minimumSalary'), ...optionalNumber(body, 'minimumExperienceYears'),
           })
-          lastDiscovery = await discoverJobs(ctx, ownerId, preference)
+          if (restartRecommendations) {
+            await stopRecommendations()
+            if (preference.desiredSkills[0]?.trim()) startRecommendations(ownerId)
+          }
           json(res, 200, { preference, discovery: lastDiscovery }); return
         }
-        if (req.method === 'POST' && url.pathname === '/career/api/jobs/discover') {
-          lastDiscovery = await discoverJobs(ctx, ownerId, ctx.jobMatching.getPreference(ownerId))
+        if (req.method === 'POST' && url.pathname === '/career/api/jobs/boss/connect') {
+          connectBoss(ownerId)
+          json(res, 200, bossConnection); return
+        }
+        if (req.method === 'POST' && (url.pathname === '/career/api/jobs/recommendations' || url.pathname === '/career/api/jobs/discover')) {
+          const body = await jsonBody(req)
+          if (body['enabled'] === false) await stopRecommendations()
+          else startRecommendations(ownerId)
           json(res, 200, lastDiscovery); return
         }
         if (req.method === 'POST' && url.pathname === '/career/api/jobs/analyze') {
@@ -278,6 +398,25 @@ export function apply(ctx: Context, config: Config): void {
             baseResumeVersionId: string(body, 'baseResumeVersionId'),
             jobSnapshotId: string(body, 'jobSnapshotId'), idempotencyKey: string(body, 'idempotencyKey'),
           })); return
+        }
+        if (req.method === 'POST' && url.pathname === '/career/api/optimizer/generate') {
+          const body = await jsonBody(req)
+          const taskId = string(body, 'taskId')
+          let run = optimizationRuns.get(taskId)
+          if (!run) {
+            run = generateOptimization(ctx, ownerId, taskId, optimizationController.signal).finally(() => optimizationRuns.delete(taskId))
+            optimizationRuns.set(taskId, run)
+          }
+          await run
+          json(res, 200, { ok: true }); return
+        }
+        if (req.method === 'POST' && url.pathname === '/career/api/optimizer/save') {
+          const body = await jsonBody(req)
+          json(res, 200, await ctx.resumeOptimizer.saveDraft(ownerId, string(body, 'taskId'), number(body, 'expectedRevision'))); return
+        }
+        if (req.method === 'POST' && url.pathname === '/career/api/optimizer/patches/reset') {
+          const body = await jsonBody(req)
+          json(res, 200, await ctx.resumeOptimizer.resetPatch(ownerId, string(body, 'patchId'), number(body, 'expectedRevision'))); return
         }
         if (req.method === 'POST' && url.pathname === '/career/api/optimizer/patches') {
           const body = await jsonBody(req)
@@ -354,7 +493,12 @@ export function apply(ctx: Context, config: Config): void {
 }
 
 interface JobDiscoveryStatus {
-  status: 'idle' | 'succeeded' | 'failed'
+  status: 'idle' | 'installing' | 'connecting' | 'searching' | 'waiting' | 'stopped' | 'succeeded' | 'failed'
+  enabled?: boolean
+  progress?: number
+  stageStartedAt?: string
+  message?: string
+  nextSearchAt?: string
   searchedAt?: string
   discovered?: number
   imported?: number
@@ -365,12 +509,20 @@ interface JobDiscoveryStatus {
   error?: string
 }
 
-async function discoverJobs(ctx: Context, ownerId: string, preference: JobPreference): Promise<JobDiscoveryStatus> {
+async function discoverJobs(ctx: Context, ownerId: string, preference: JobPreference, signal: AbortSignal, progress: (percent: number, message: string) => void): Promise<JobDiscoveryStatus> {
   const targetRole = preference.desiredSkills[0]?.trim()
   if (!targetRole) return { status: 'failed', error: '请先填写目标职位，系统才能自动寻找岗位' }
   const searchedAt = new Date().toISOString()
   try {
-    await callJobfindsme(ctx, 'setup', {
+    signal.throwIfAborted()
+    const snapshotDir = join(resolveDshHome(), 'jobfindsme')
+    await mkdir(snapshotDir, { recursive: true, mode: 0o700 })
+    const snapshot = join(snapshotDir, `confirmed-${randomUUID()}.txt`)
+    await writeFile(snapshot, jobfindsmeProfileText(ctx.candidateProfiles.confirmedFacts(ownerId)), { mode: 0o600, flag: 'wx' })
+    try {
+      await callJobfindsme(ctx, 'setup', {
+      resume_path: snapshot,
+      mode: 'forget-source',
       target_role: targetRole,
       locations: preference.locations,
       ...(preference.minimumSalary === undefined
@@ -379,21 +531,32 @@ async function discoverJobs(ctx: Context, ownerId: string, preference: JobPrefer
         ? {} : { experience_min_years: preference.minimumExperienceYears }),
       ...jobTypeFilters(preference.jobTypes ?? []),
       exclusions: preference.excludedConditions ?? [],
-    })
+    }, signal)
+    } finally { await rm(snapshot, { force: true }) }
+    signal.throwIfAborted()
+    progress(20, '正在根据档案和偏好寻找岗位…')
     const structured = await callJobfindsme(ctx, 'search_jobs', {
       limit: 20,
-      include_seen: true,
-      use_profile: false,
+      include_seen: false,
+      use_profile: true,
       refresh_mode: 'live',
       allow_cache_fallback: true,
       allow_browser_sources: true,
-    })
+    }, signal)
+    signal.throwIfAborted()
     const jobs = array(record(structured)['jobs']).map(record)
+    progress(55, `已收到 ${jobs.length} 个岗位，正在读取详情…`)
+    let processed = 0
     let imported = 0
     let duplicates = 0
     const discoveredJobIds = new Set<string>()
     for (const match of jobs) {
-      const job = record(match['job'])
+      signal.throwIfAborted()
+      const summary = record(match['job'])
+      const upstreamId = optionalStringValue(summary['job_id'])
+      const detail = upstreamId !== undefined && ctx.tools.get('mcp__jobfindsme__get_jobs') !== undefined
+        ? record(record(await callJobfindsme(ctx, 'get_jobs', { job_id: upstreamId }, signal))['job']) : {}
+      const job = { ...summary, ...detail }
       const evidence = record(match['evidence'])
       const title = requiredString(job['title'], 'job title')
       const company = requiredString(job['company'], 'job company')
@@ -401,13 +564,17 @@ async function discoverJobs(ctx: Context, ownerId: string, preference: JobPrefer
       const sourceName = requiredString(job['source_name'], 'job source')
       const locations = stringList(job['locations'])
       const salary = recordOrUndefined(job['salary'])
-      const description = optionalStringValue(job['description_excerpt'])
+      const description = optionalStringValue(job['description']) ?? optionalStringValue(job['description_excerpt'])
       const matchedSkills = stringList(evidence['matched_profile_skills'])
       const missingSkills = stringList(evidence['missing_job_skills'])
       const missingRequiredSkills = stringList(evidence['missing_required_skills'])
       const reasons = stringList(evidence['reasons'])
       const warnings = stringList(evidence['warnings'])
-      const rawText = [description, ...reasons, ...warnings].filter(Boolean).join('\n') || `${title}\n${company}`
+      const minimumYears = numberValue(job['experience_min_years'])
+      const recruitment = job['recruitment_track'] === 'campus' ? '校招' : job['recruitment_track'] === 'social' ? '社招' : undefined
+      const employment = job['employment_type'] === 'internship' ? '实习' : undefined
+      const metadata = [minimumYears === undefined ? undefined : `工作经验要求：${minimumYears}年`, recruitment, employment].filter((item): item is string => item !== undefined)
+      const rawText = [description, ...metadata, ...reasons, ...warnings].filter(Boolean).join('\n').slice(0, 100_000) || `${title}\n${company}`
       const result = await ctx.jobCatalog.import({
         ownerId,
         title,
@@ -415,8 +582,8 @@ async function discoverJobs(ctx: Context, ownerId: string, preference: JobPrefer
         ...(locations[0] === undefined ? {} : { city: locations.join('、') }),
         ...(salary === undefined || optionalStringValue(salary['raw_text']) === undefined
           ? {} : { salary: optionalStringValue(salary['raw_text']) }),
-        responsibilities: description === undefined ? [] : [description],
-        requirements: [...reasons, ...warnings].slice(0, 100),
+        responsibilities: description === undefined ? [] : [description.slice(0, 2000)],
+        requirements: [...metadata, ...reasons, ...warnings].slice(0, 100),
         mustHaveSkills: [...new Set([...matchedSkills, ...missingSkills, ...missingRequiredSkills])].slice(0, 100),
         niceToHaveSkills: stringList(evidence['matched_terms']).slice(0, 100),
         rawText,
@@ -425,6 +592,8 @@ async function discoverJobs(ctx: Context, ownerId: string, preference: JobPrefer
       discoveredJobIds.add(result.job.id)
       if (result.duplicate) duplicates += 1
       else imported += 1
+      processed += 1
+      progress(55 + Math.round(25 * processed / Math.max(1, jobs.length)), `正在整理岗位 ${processed}/${jobs.length}…`)
     }
     const baseResumeVersionId = ctx.resumeParser.listVersions(ownerId)[0]?.id
     let analyzed = 0
@@ -435,12 +604,15 @@ async function discoverJobs(ctx: Context, ownerId: string, preference: JobPrefer
         const report = reports.get(jobId)
         return report?.modelAnalyzed !== true || report.baseResumeVersionId !== baseResumeVersionId
       })
+      progress(80, `正在分析 ${jobIds.length} 个岗位的匹配度…`)
       for (let index = 0; index < jobIds.length; index += 3) {
+        signal.throwIfAborted()
         const results = await Promise.allSettled(jobIds.slice(index, index + 3).map(jobId =>
-          ctx.jobMatching.analyze(ownerId, jobId, baseResumeVersionId),
+          ctx.jobMatching.analyze(ownerId, jobId, baseResumeVersionId, signal),
         ))
         analyzed += results.filter(result => result.status === 'fulfilled').length
         analysisFailed += results.filter(result => result.status === 'rejected').length
+        progress(80 + Math.round(19 * Math.min(index + 3, jobIds.length) / Math.max(1, jobIds.length)), `正在分析岗位 ${Math.min(index + 3, jobIds.length)}/${jobIds.length}…`)
       }
     }
     const diagnostic = recordOrUndefined(record(structured)['diagnostic_summary'])
@@ -456,6 +628,22 @@ async function discoverJobs(ctx: Context, ownerId: string, preference: JobPrefer
   }
 }
 
+/** Serialize confirmed facts with the section headings required by JobFindsMe's parser. */
+export function jobfindsmeProfileText(facts: readonly { type: string; label: string; value: string }[]): string {
+  const sections: [string, string[]][] = [
+    ['基本信息', ['identity', 'contact', 'summary']],
+    ['教育经历', ['education']],
+    ['工作经历', ['experience']],
+    ['项目经历', ['project']],
+    ['专业技能', ['skill', 'language']],
+    ['证书', ['achievement', 'certification', 'other']],
+  ]
+  return sections.flatMap(([heading, types]) => {
+    const entries = facts.filter(fact => types.includes(fact.type))
+    return entries.length === 0 ? [] : [heading, ...entries.map(fact => `${fact.label}: ${fact.value.replace(/\s+/gu, ' ').trim()}`), '']
+  }).join('\n')
+}
+
 function jobTypeFilters(jobTypes: readonly string[]): Record<string, string> {
   const social = jobTypes.includes('社招')
   const campus = jobTypes.includes('校招')
@@ -468,12 +656,12 @@ function jobTypeFilters(jobTypes: readonly string[]): Record<string, string> {
   }
 }
 
-async function callJobfindsme(ctx: Context, tool: 'setup' | 'search_jobs', args: JsonValue): Promise<JsonValue> {
+async function callJobfindsme(ctx: Context, tool: 'setup' | 'search_jobs' | 'get_jobs', args: JsonValue, signal: AbortSignal): Promise<JsonValue> {
   const result: ToolExecutionResult = await ctx.tools.execute({
     callId: CallId(`career-jobfindsme-${randomUUID()}`),
     name: `mcp__jobfindsme__${tool}`,
     arguments: args,
-    signal: new AbortController().signal,
+    signal,
   })
   if (result.isError) {
     const message = result.content.flatMap(block => block.type === 'text' ? [block.text] : []).join('').trim()
@@ -589,6 +777,20 @@ function contentDisposition(fileName: string): string {
   const fallback = fileName.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+/, '') || 'career-resume'
   return `attachment; filename="${fallback}"; filename*=UTF-8''${encodeURIComponent(fileName)}`
 }
+/** Read the selected provider settings without returning credential values. */
+function providerSettings(
+  ctx: Context,
+  directory?: ReturnType<Context['llm']['listConfigurableProviders']>[number],
+): Record<string, unknown> | undefined {
+  if (directory === undefined) return undefined
+  let value: unknown = ctx.settings.describe().find(item => item.ns === directory.settingsNs)?.value
+  for (const segment of directory.settingsPath) {
+    value = typeof value === 'object' && value !== null
+      ? (value as Record<string, unknown>)[segment] : undefined
+  }
+  return typeof value === 'object' && value !== null ? value as Record<string, unknown> : undefined
+}
+
 function credentialForProvider(
   ctx: Context,
   provider: string,

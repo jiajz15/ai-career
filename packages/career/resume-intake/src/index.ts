@@ -10,12 +10,13 @@ import type { CandidateFactInput } from '@deepseek-ai/dsh-candidate-profile'
 import type {} from '@deepseek-ai/dsh-career-core'
 import type { BaseResumeVersion, ResumeDocument, ResumeTextBlock } from '@deepseek-ai/dsh-resume-parser'
 
-export interface Config { provider: string; model: string; maxInputBytes?: number; timeoutMs?: number }
+export interface Config { provider: string; model: string; maxInputBytes?: number; timeoutMs?: number; maxOutputTokens?: number }
 export const Config: z<Config> = z.object({
   provider: z.string().required(),
   model: z.string().required(),
   maxInputBytes: z.number().min(1).default(500_000),
   timeoutMs: z.number().min(1).default(90_000),
+  maxOutputTokens: z.number().min(1).default(8_192),
 })
 export interface ResumeIntakeResult {
   version: BaseResumeVersion
@@ -34,7 +35,7 @@ const outputSchema = zod.object({
     value: zod.string().min(1).max(20_000),
     confidence: zod.number().min(0).max(1),
     sourceBlocks: zod.array(zod.number().int().nonnegative()).min(1),
-  }).strict()).max(500),
+  }).strict()).min(1).max(500),
 }).strict()
 class ResumeExtractionTimeoutError extends Error {}
 
@@ -89,7 +90,7 @@ export class ResumeIntakeService extends Service {
   private async extract(input: string, signal?: AbortSignal): Promise<zod.infer<typeof outputSchema>> {
     const first = await this.generate(input, signal)
     try {
-      return parseOutput(first)
+      return parseOutput(first, JSON.parse(input) as ResumeTextBlock[])
     } catch (firstError) {
       if (firstError instanceof ResumeExtractionTimeoutError) throw firstError
       if (signal?.aborted) throw signal.reason
@@ -98,9 +99,11 @@ export class ResumeIntakeService extends Service {
         validationError: firstError instanceof Error ? firstError.message : String(firstError),
       })
       try {
-        return parseOutput(await this.generate(correction, signal))
-      } catch {
-        return fallbackOutput(JSON.parse(input) as ResumeTextBlock[])
+        return parseOutput(await this.generate(correction, signal), JSON.parse(input) as ResumeTextBlock[])
+      } catch (error) {
+        if (signal?.aborted) throw signal.reason
+        if (error instanceof ResumeExtractionTimeoutError) throw error
+        throw new Error('简历分类提取失败，未保存未分类段落。请重试或更换模型。', { cause: error })
       }
     }
   }
@@ -119,6 +122,11 @@ export class ResumeIntakeService extends Service {
         'Required shape: {"facts":[{"type":"identity|contact|summary|skill|education|experience|project|achievement|certification|language|other","label":"string","value":"string","confidence":0.0,"sourceBlocks":[0]}]}.',
         'Every sourceBlocks value is a zero-based integer referring to an input resume block.',
         'Create separate facts for individual identity, contact, education, experience, project, skill and achievement items.',
+        'Classify facts into the UI sections: basic information uses identity/contact/summary; education uses education; employment/internships use experience; projects use project; technical skills and languages use skill/language; awards and certificates use achievement/certification.',
+        'A parsed block may contain several sections. Split its contents into separate facts with different types, even when they share the same sourceBlocks index. Never classify an entire mixed block as other.',
+        'Preserve employer, role and dates together for each job; school, degree and dates for each education item; project name and contribution for each project. Keep all original achievements and numeric evidence.',
+        'Use meaningful Chinese labels such as 姓名, 联系邮箱, 爱丁堡大学·硕士, 公司名·产品设计师, 项目名称, or 设计工具. Never label facts 简历段落 1 or use paragraph numbers as categories.',
+        'Use other only for facts that fit none of these sections. Never invent missing sections or facts.',
         'Never create one aggregate fact containing the full resume text.',
         'Keep the output compact: do not repeat the full resume and do not return document nodes.',
       ].join(' '),
@@ -126,7 +134,7 @@ export class ResumeIntakeService extends Service {
         content: [{ type: 'text', text: input }],
         source: { kind: 'plugin', plugin: 'resume-intake' },
       })],
-      maxTokens: 4_096,
+      maxTokens: this.config.maxOutputTokens ?? 8_192,
       signal: requestSignal,
     })
     const assembler = new BlockAssembler()
@@ -147,13 +155,23 @@ export class ResumeIntakeService extends Service {
   }
 }
 
-export function parseOutput(text: string): zod.infer<typeof outputSchema> {
+export function parseOutput(text: string, blocks?: readonly ResumeTextBlock[]): zod.infer<typeof outputSchema> {
   const unfenced = text.startsWith('~~~') || text.startsWith('```')
     ? text.replace(/^\s*(?:~~~|```)(?:json)?\s*/i, '').replace(/\s*(?:~~~|```)\s*$/, '')
     : text
   const start = unfenced.indexOf('{'), end = unfenced.lastIndexOf('}')
   const json = start >= 0 && end >= start ? unfenced.slice(start, end + 1) : unfenced
-  return outputSchema.parse(JSON.parse(json))
+  const output = outputSchema.parse(JSON.parse(json))
+  if (output.facts.some(fact => /^简历段落\s*\d+$/u.test(fact.label.trim()))) {
+    throw new Error('Use classified facts with meaningful labels instead of numbered resume paragraphs')
+  }
+  if (blocks !== undefined) {
+    const indices = new Set(blocks.map(block => block.index))
+    if (output.facts.some(fact => fact.sourceBlocks.some(index => !indices.has(index)))) {
+      throw new Error('Fact sourceBlocks must refer to existing resume blocks')
+    }
+  }
+  return output
 }
 
 export function summarizeOutputError(error: unknown): string {
@@ -167,39 +185,4 @@ export function summarizeOutputError(error: unknown): string {
   return 'output did not match the required schema'
 }
 
-export function fallbackOutput(blocks: readonly ResumeTextBlock[]): zod.infer<typeof outputSchema> {
-  let paragraph = 0
-  return {
-    facts: blocks.flatMap((block) => {
-      if (block.text.trim().length === 0) return []
-      if (block.kind === 'heading') {
-        return [{
-          type: 'other' as const,
-          label: '简历标题',
-          value: block.text.trim().slice(0, 20_000),
-          confidence: 0.5,
-          sourceBlocks: [block.index],
-        }]
-      }
-      return splitResumeText(block.text).map(value => ({
-        type: 'other' as const,
-        label: `简历段落 ${++paragraph}`,
-        value,
-        confidence: 0.5,
-        sourceBlocks: [block.index],
-      }))
-    }).slice(0, 500),
-  }
-}
-
-function splitResumeText(text: string): string[] {
-  const paragraphs = text.split(/\n\s*\n|(?<=[。！？；])\s+(?=\S)/u)
-    .map(value => value.replace(/\s+/g, ' ').trim())
-    .filter(Boolean)
-  return paragraphs.flatMap((value) => {
-    const chunks: string[] = []
-    for (let offset = 0; offset < value.length; offset += 800) chunks.push(value.slice(offset, offset + 800))
-    return chunks
-  })
-}
 export default ResumeIntakeService

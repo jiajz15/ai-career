@@ -1,1 +1,42 @@
-{"extends":"../../../tsconfig.base.json","compilerOptions":{"rootDir":"src","outDir":"lib/types"},"include":["src"],"references":[{"path":"../../../vendor/cordis"},{"path":"../../core/tools"},{"path":"../career-core"},{"path":"../../runtime-diagnostics/invariants"}]}
+{
+  "extends": "../../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "src",
+    "outDir": "lib/types"
+  },
+  "include": [
+    "src"
+  ],
+  "references": [
+    {
+      "path": "../../../vendor/cordis"
+    },
+    {
+      "path": "../../core/tools"
+    },
+    {
+      "path": "../career-core"
+    },
+    {
+      "path": "../../runtime-diagnostics/invariants"
+    },
+    {
+      "path": "../candidate-profile"
+    },
+    {
+      "path": "../job-catalog"
+    },
+    {
+      "path": "../job-matching"
+    },
+    {
+      "path": "../resume-optimizer"
+    },
+    {
+      "path": "../resume-parser"
+    },
+    {
+      "path": "../../core/system-prompt"
+    }
+  ]
+}

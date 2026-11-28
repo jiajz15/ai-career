@@ -5,14 +5,31 @@
   "main": "lib/index.js",
   "types": "lib/types/index.d.ts",
   "exports": {
-    ".": { "types": "./lib/types/index.d.ts", "default": "./lib/index.js" },
-    "./invariant": { "types": "./lib/types/invariant.d.ts", "default": "./lib/invariant.js" },
+    ".": {
+      "types": "./lib/types/index.d.ts",
+      "default": "./lib/index.js"
+    },
+    "./invariant": {
+      "types": "./lib/types/invariant.d.ts",
+      "default": "./lib/invariant.js"
+    },
     "./src/*": "./src/*",
     "./package.json": "./package.json"
   },
-  "files": ["assets/index.html", "lib/index.js", "lib/invariant.js", "lib/types/**/*.d.ts"],
+  "files": [
+    "assets/index.html",
+    "lib/index.js",
+    "lib/invariant.js",
+    "lib/types/**/*.d.ts",
+    "runtime"
+  ],
   "license": "MIT",
-  "dependencies": { "@deepseek-ai/schemastery": "workspace:^" },
+  "dependencies": {
+    "@deepseek-ai/schemastery": "workspace:^",
+    "@deepseek-ai/dsh-mcp-client": "workspace:^",
+    "@deepseek-ai/dsh-home-paths": "workspace:^",
+    "jszip": "^3.10.1"
+  },
   "peerDependencies": {
     "@deepseek-ai/cordis": "workspace:^",
     "@deepseek-ai/dsh-career-core": "workspace:^",
@@ -49,6 +66,7 @@
     "@deepseek-ai/dsh-resume-optimizer": "workspace:^",
     "@deepseek-ai/dsh-resume-render": "workspace:^",
     "@deepseek-ai/dsh-resume-parser": "workspace:^",
-    "@deepseek-ai/dsh-settings": "workspace:^"
+    "@deepseek-ai/dsh-settings": "workspace:^",
+    "@modelcontextprotocol/sdk": "^1.12.0"
   }
 }

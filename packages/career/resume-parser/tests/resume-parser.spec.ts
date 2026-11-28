@@ -7,6 +7,7 @@ import {
   MemoryStorageBackend,
 } from '../../../storage/storage-domain/tests/helpers/memory-backend.ts'
 import ResumeParserService, { ResumeParserError } from '../src/index.ts'
+import type { ResumeDocument } from '../src/types.ts'
 
 async function harness(pool = new MemoryMediaPool()) {
   const ctx = new Context()
@@ -27,7 +28,7 @@ describe('ResumeParserService', () => {
     ctx.resumeParser.register({
       mediaType: 'application/pdf',
       parse: async () => ({
-        blocks: [{ index: 0, text: 'TypeScript', location: { page: 1 } }],
+        blocks: [{ kind: 'paragraph', index: 0, text: 'TypeScript', page: 1 }],
         scanned: false,
       }),
     })
@@ -36,9 +37,9 @@ describe('ResumeParserService', () => {
     })
     expect(ctx.resumeParser.getSource('owner-b', source.id)).toBeUndefined()
     const parsed = await ctx.resumeParser.extract('owner-a', source.id)
-    expect(parsed.blocks[0]?.location).toEqual({ page: 1 })
+    expect(parsed.blocks[0]?.page).toBe(1)
 
-    const document = {
+    const document: ResumeDocument = {
       id: 'document-1', ownerId: 'owner-a', sourceId: source.id,
       nodes: [], createdAt: new Date().toISOString(),
     }
