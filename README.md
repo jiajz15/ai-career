@@ -8,6 +8,24 @@ AI Career Copilot 是一个在本机运行的 AI 求职工作台。你可以导�
 - **岗位搜索与匹配** · 按目标岗位、城市、最低月薪、招聘类型和排除条件搜索。匹配结果会指出主要冲突或需要核实的信息。
 - **简历优化（未上线）** · 选择岗位和基础简历，生成针对职位描述的改写建议。你可以逐条编辑、批准或拒绝，预览修改效果，再导出 `.docx`。
 
+## 界面预览
+
+### 配置大模型
+
+![配置大模型界面](docs/career-preview/model-setup.png)
+
+### 候选人档案
+
+![候选人档案界面](docs/career-preview/candidate-profile.png)
+
+### 岗位推荐
+
+![岗位推荐界面](docs/career-preview/job-recommendations.png)
+
+### 简历优化工作台
+
+![简历优化工作台界面](docs/career-preview/resume-workspace.png)
+
 ## 快速开始
 
 安装 Node.js（`^22.19.0` 或 `>=24.0.0`）和 pnpm，然后在仓库根目录运行：
