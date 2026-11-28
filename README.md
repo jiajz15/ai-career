@@ -1,59 +1,49 @@
-# DeepSeek Harness
+# AI Career Copilot
 
-English | [中文](README.zh.md)
+AI Career Copilot 是一个在本机运行的 AI 求职工作台。你可以导入简历、确认职业档案、按偏好搜索岗位，再针对具体岗位审阅简历改写建议并导出 Word 文档。
 
-DeepSeek Harness (`dsh`) is an open-source agent harness developed by [DeepSeek AI](https://deepseek.com).
+## 核心特性
 
-It uses an architecture where **everything is a plugin**, and is powered by [Cordis](https://github.com/cordiverse/cordis), whose design is described in [_A Programming Paradigm for Spatiotemporal Composability_](https://github.com/cordiverse/paper).
+- **职业档案** · 从简历中提取教育、工作、项目和技能等信息，由你确认后用于岗位匹配和简历优化。
+- **岗位搜索与匹配** · 按目标岗位、城市、最低月薪、招聘类型和排除条件搜索。匹配结果会指出主要冲突或需要核实的信息。
+- **简历优化** · 选择岗位和基础简历，生成针对职位描述的改写建议。你可以逐条编辑、批准或拒绝，预览修改效果，再导出 `.docx`。
 
-## Developer preview
+## 快速开始
 
-DeepSeek Harness is currently in _developer preview_ and is iterating rapidly. **THERE WILL BE COMPATIBILITY-BREAKING CHANGES.**
+安装 Node.js（`^22.19.0` 或 `>=24.0.0`）和 pnpm，然后在仓库根目录运行：
 
-## Run
-
-### Run from `npm`
-
-Install `Node.js`, then run:
-
-```sh
-npx @deepseek-ai/dsh web
-```
-
-The command starts the Web UI at `http://127.0.0.1:3080` by default and opens it in the default browser for a local launch. An SSH launch only prints the host URL because the SSH client or editor owns the local forwarded address. Pass `--no-open` to run the server without opening a browser. See [Web UI guide](docs/user/guide/index.md).
-
-### Run from source
-
-To run from a repository checkout:
-
-```sh
-git clone https://github.com/deepseek-ai/deepseek-harness.git
-cd deepseek-harness
+```bash
 pnpm install
 pnpm run build
-pnpm dsh web
+pnpm run dev:career
 ```
 
-`pnpm run build` prepares the repository artifacts. `pnpm dsh web` uses those built artifacts without rebuilding.
+打开 [本地求职工作台](http://127.0.0.1:3080/career)，使用账号 `career` 和默认访问码 `career-local` 登录。可在启动前设置 `CAREER_ACCESS_CODE` 自定义访问码。
 
-## Community and support
+如果通过 ZIP 下载源码，构建时使用 `DSH_CLIENT_COMMIT_HASH=0000000 pnpm run build`。
 
-- Feel free to submit feedback or bug reports through [GitHub Discussions](https://github.com/deepseek-ai/deepseek-harness/discussions).
-- Add the [`dsh-plugin`](https://github.com/topics/dsh-plugin) topic to your plugin repository for discoverability.
-- Join <a href="https://discord.gg/Ycq5dCaS4">DeepSeek Harness Discord community</a>.
+1. 配置模型。AI 简历导入、岗位分析和简历建议需要可用的模型 API 配置。
+2. 导入简历，确认提取的档案信息，填写目标岗位和求职偏好。
+3. 在岗位推荐页发起搜索。首次使用会联网准备 JobFindsMe MCP 运行环境，部分招聘来源需要登录。
+4. 选择岗位和基础简历，审阅改写建议并导出 Word 文档。
 
-## Contributing
+本地数据默认保存在 `.dsh-build/career-local`。模型配置、岗位来源和测试命令见 [Career 开发指南](packages/career/README.md)。
 
-See [CONTRIBUTING.md](CONTRIBUTING.md).
+## 架构与技术栈
 
-## Development
+Web 工作台通过 Career Portal 访问职业档案、岗位匹配和简历优化服务。Career 服务以插件形式运行在 DeepSeek Harness 上。岗位搜索通过 JobFindsMe MCP 对接招聘来源，匹配服务使用已确认的档案事实和求职偏好计算分数。简历提取和改写建议由用户在工作台中配置的模型生成，批准后的修改可导出为 Word 文档。
 
-Start with the [development guide](docs/development.md) and [architecture documentation](docs/architecture.md).
+| 层级 | 技术 |
+| --- | --- |
+| 语言与运行环境 | TypeScript、Node.js |
+| 构建与工作区 | pnpm workspace |
+| 插件运行时 | DeepSeek Harness、Cordis |
+| 外部集成 | OpenAI 兼容模型 API、JobFindsMe MCP |
 
-For agents, follow [AGENTS.md](AGENTS.md).
+## 贡献
 
-## License
+欢迎反馈问题、提出功能建议和提交改动。请参阅 [贡献指南](CONTRIBUTING.md)。
 
-[MIT](LICENSE)
+## 许可证
 
-Third-party dependencies and their licenses are disclosed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+AI Career Copilot 基于 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 构建。本仓库按 [MIT License](LICENSE) 分发，并保留上游版权及许可声明。第三方组件的许可信息见 [第三方声明](THIRD_PARTY_NOTICES.md)。
