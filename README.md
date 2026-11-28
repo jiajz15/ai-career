@@ -11,19 +11,26 @@ AI Career Copilot 是一个在本机运行的 AI 求职工作台。你可以导�
 ## 界面预览
 
 ### 配置大模型
-接入你的API
+
+接入你常用的模型 API。
 
 ![配置大模型界面](docs/career-preview/model-setup.png)
 
-### 候选人档案
+### 职业档案
 
-![候选人档案界面](docs/career-preview/candidate-profile.png)
+上传简历，自动提取教育、工作、项目和技能等信息。你可以随时更新自己的职业档案。
+
+![职业档案界面](docs/career-preview/candidate-profile.png)
 
 ### 岗位推荐
 
+结合职业档案和求职偏好，按权重为岗位打分并排序并分析。
+
 ![岗位推荐界面](docs/career-preview/job-recommendations.png)
 
-### 简历优化工作台
+### 简历优化工作台（未上线）
+
+根据目标岗位的职位描述和已确认的职业档案生成改写建议，支持导出。
 
 ![简历优化工作台界面](docs/career-preview/resume-workspace.png)
 
